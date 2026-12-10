@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>20工位 SOP 视觉检测与声光报警系统 · 技术架构与通信协议规范</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Sticky Navigation -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">SOP</div>
+        <div>
+          <div class="brand-title">20工位 AI 视觉 SOP 合规检测系统 · 技术架构规范</div>
+          <div class="brand-sub">物理部署 · 硬件端子接线 · 容器化软件栈 · 数据流向 · 通信协议</div>
+        </div>
+      </div>
+      <nav class="nav-links">
+        <a href="#sec-vision">01 实景感知</a>
+        <a href="#sec-deploy">02 物理部署图</a>
+        <a href="#sec-wiring">03 硬件接线</a>
+        <a href="#sec-software">04 软件架构</a>
+        <a href="#sec-dataflow">05 数据流向</a>
+        <a href="#sec-protocols">06 通信协议</a>
+      </nav>
+      <button class="btn-outline" onclick="window.print()">打印 / 导出 PDF</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero Overview -->
+    <section class="hero">
+      <div class="hero-tags">
+        <span class="tag">RTX 5090 单卡集中推理 (2×第6代 NVDEC)</span>
+        <span class="tag green">流框分离 (零 NVENC 重编码)</span>
+        <span class="tag amber">Modbus-TCP 独立声光报警 + 物理按钮消警</span>
+        <span class="tag">单一固定产品 · 90°正俯拍大动作装配</span>
+      </div>
+      <h1>20路实时视频流 SOP 视觉合规检测、屏幕指引与声光留痕系统架构</h1>
+      <p class="hero-desc">
+        面向 20 个固定产品大动作装配工位，采用 <strong>“RTX 5090 显存零拷贝集中推理 + RAID5 NVR 独立存证 + WebRTC/Canvas 流框分离瘦终端 + 工业 Modbus-TCP 网络 IO 声光闭环”</strong> 四层解耦架构。彻底规避消费级显卡 NVENC 并发编码会话上限（8~12路）与工控机 USB 报警掉线隐患，实现端到端画面延迟 &lt; 200ms、违规报警响应 &lt; 50ms、人工物理按钮消警及 30 秒视频证据全自动归档。
+      </p>
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-label">并发接入与解码负载</div>
+          <div class="metric-val">20 路 × 1080p@25fps</div>
+          <div class="metric-note">总吞吐 500 FPS | 双第6代 NVDEC 占用 ~30%</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">核心推理软件底座</div>
+          <div class="metric-val">DeepStream 9.2+</div>
+          <div class="metric-note">TensorRT 10.8+ (Blackwell sm_120 原生支持)</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">工位屏显示架构</div>
+          <div class="metric-val">WebRTC + Canvas</div>
+          <div class="metric-note">子码流零转码直通 + WebSocket 25Hz 动态画框</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">现场报警与消警闭环</div>
+          <div class="metric-val">Modbus-TCP :502</div>
+          <div class="metric-note">3× 16DI/16DO 网络IO直驱 24V 灯塔与复位按钮</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">双轨存证与留痕</div>
+          <div class="metric-val">30天NVR + 30s切片</div>
+          <div class="metric-note">RAID5 全量录像 + 违规前后15秒 MP4 绑定台账</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 01. 现场工位实景感知建模 -->
+    <section id="sec-vision" class="section">
+      <div class="section-header">
+        <div>
+          <span class="section-num">Section 01 // Vision Perception Modeling</span>
+          <h2 class="section-title">现场 90° 正俯拍工位视觉感知与防遮挡建模</h2>
+          <p class="section-subtitle">点击图中电子围栏（ROI）或关键点图层查看大动作装配判定逻辑；支持一键切换脱敏工程蓝图模式</p>
+        </div>
+        <button id="toggleBgBtn" class="btn-outline">切换为：脱敏工程蓝图底图</button>
+      </div>
+
+      <div class="panel grid-2col">
+        <div>
+          <div id="visionStage" class="vision-stage">
+            <img id="workstationImg" src="./assets/workstation_topdown.jpg" alt="工位90度正俯拍实景" onerror="document.getElementById('visionStage').classList.add('blueprint-mode')" />
+            <svg class="vision-svg" viewBox="0 0 1000 588" preserveAspectRatio="none">
+              <defs>
+                <pattern id="bpGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+                  <path d="M 40 0 L 0 0 0 40" fill="none" stroke="rgba(56,189,248,0.12)" stroke-width="1"/>
+                </pattern>
+              </defs>
+              <!-- Blueprint fallback background -->
+              <rect id="bpBackdrop" x="0" y="0" width="1000" height="588" fill="url(#bpGrid)" opacity="0.25" />
+
+              <!-- ROI_NG: 左上红色不良品标识区 -->
+              <g class="roi-zone" data-roi="ROI_NG">
+                <rect x="102" y="25" width="58" height="68" rx="4" fill="rgba(239,68,68,0.18)" stroke="#ef4444" stroke-width="2" stroke-dasharray="5 3"/>
+                <text x="108" y="20" fill="#f87171" font-size="13" font-weight="bold" font-family="monospace">ROI_NG 不良区</text>
+              </g>
+
+              <!-- ROI_FEED: 左侧流水线来料与排线槽 -->
+              <g class="roi-zone" data-roi="ROI_FEED">
+                <rect x="200" y="95" width="98" height="445" rx="6" fill="rgba(168,85,247,0.16)" stroke="#a855f7" stroke-width="2" stroke-dasharray="6 4"/>
+                <text x="206" y="118" fill="#d8b4fe" font-size="13" font-weight="bold" font-family="monospace">ROI_FEED</text>
+                <text x="206" y="136" fill="#d8b4fe" font-size="12">来料/线束槽</text>
+              </g>
+
+              <!-- ROI_LABEL: 上方出标/辅料设备区 -->
+              <g class="roi-zone" data-roi="ROI_LABEL">
+                <rect x="332" y="22" width="175" height="92" rx="6" fill="rgba(245,158,11,0.16)" stroke="#f59e0b" stroke-width="2" stroke-dasharray="6 4"/>
+                <text x="342" y="44" fill="#fcd34d" font-size="13" font-weight="bold" font-family="monospace">ROI_LABEL 出标/辅料区</text>
+              </g>
+
+              <!-- ROI_JIG: 中央白色定位治具与黑色V型工件总成 -->
+              <g class="roi-zone selected" data-roi="ROI_JIG">
+                <rect x="305" y="132" width="252" height="338" rx="8" fill="rgba(16,185,129,0.12)" stroke="#10b981" stroke-width="2.5"/>
+                <text x="315" y="154" fill="#34d399" font-size="14" font-weight="bold" font-family="monospace">ROI_JIG 定位治具核心区</text>
+                <!-- V型黑色总成轮廓示意 -->
+                <polygon points="300,145 485,220 538,295 535,425 322,495 395,355 445,295" fill="rgba(15,23,42,0.32)" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4 4"/>
+                <!-- 螺孔靶点 P1~P4 -->
+                <circle cx="385" cy="210" r="11" fill="rgba(16,185,129,0.35)" stroke="#34d399" stroke-width="2"/>
+                <text x="378" y="214" fill="#ffffff" font-size="11" font-family="monospace">P1</text>
+                <circle cx="435" cy="245" r="11" fill="rgba(16,185,129,0.35)" stroke="#34d399" stroke-width="2"/>
+                <text x="428" y="249" fill="#ffffff" font-size="11" font-family="monospace">P2</text>
+                <circle cx="475" cy="348" r="11" fill="rgba(16,185,129,0.35)" stroke="#34d399" stroke-width="2"/>
+                <text x="468" y="352" fill="#ffffff" font-size="11" font-family="monospace">P3</text>
+                <circle class="pulse-circle" cx="503" cy="442" r="14" fill="rgba(239,68,68,0.35)" stroke="#ef4444" stroke-width="2.5"/>
+                <text x="495" y="446" fill="#ffffff" font-size="11" font-weight="bold" font-family="monospace">P4</text>
+              </g>
+
+              <!-- ROI_SCREW: 下方蓝色螺丝料盒区 -->
+              <g class="roi-zone" data-roi="ROI_SCREW">
+                <rect x="342" y="472" width="122" height="72" rx="6" fill="rgba(56,189,248,0.2)" stroke="#38bdf8" stroke-width="2.2"/>
+                <text x="350" y="494" fill="#7dd3fc" font-size="13" font-weight="bold" font-family="monospace">ROI_SCREW</text>
+                <text x="350" y="512" fill="#bae6fd" font-size="12">蓝色螺丝取钉盒</text>
+              </g>
+
+              <!-- POSE_TOOL: 悬挂电批检测框 + 左右手腕关键点向量 -->
+              <g class="roi-zone" data-roi="POSE_TOOL">
+                <rect x="488" y="268" width="96" height="176" rx="6" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2"/>
+                <text x="492" y="261" fill="#38bdf8" font-size="12" font-weight="bold" font-family="monospace">电批 Tool 0.94</text>
+                <!-- 电批中轴向量与手腕骨骼连线 -->
+                <line x1="552" y1="282" x2="504" y2="442" stroke="#facc15" stroke-width="3"/>
+                <line x1="635" y1="245" x2="538" y2="355" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="4 3"/>
+                <line x1="565" y1="535" x2="498" y2="478" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="4 3"/>
+                <!-- 关键点节点 -->
+                <circle cx="538" cy="355" r="7" fill="#38bdf8" stroke="#fff" stroke-width="2"/>
+                <text x="550" y="360" fill="#bae6fd" font-size="11" font-family="monospace">右手腕(握批)</text>
+                <circle cx="498" cy="478" r="7" fill="#38bdf8" stroke="#fff" stroke-width="2"/>
+                <text x="510" y="485" fill="#bae6fd" font-size="11" font-family="monospace">左手腕(扶钉)</text>
+                <circle cx="504" cy="442" r="5" fill="#facc15"/>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div>
+          <div id="roiDetailCard" class="info-card">
+            <h3><span>🎯</span> <span id="roiTitle">ROI_JIG 中央白色定位治具核心区</span></h3>
+            <p id="roiDesc" style="margin-bottom:0.65rem;">
+              承载黑色异形总成工件的核心装配台面。由于单一固定产品的螺孔物理拓扑恒定，采用 YOLO11s-pose 提取工件 4 个基准结构角点并实时求解单应性变换矩阵 H（Homography），即使工件或白色垫板在桌面上发生 ±15° 旋转或微移，P1~P4 螺孔判定靶圈也会精准跟随工件刚体对齐。
+            </p>
+            <ul id="roiBullets">
+              <li><strong>关联模型</strong>：<code>YOLO11s-det</code> (工件在位检测) + <code>YOLO11s-pose</code> (4基准角点单应性校准)</li>
+              <li><strong>完成判定</strong>：电批批头关键点落入目标螺孔半径 R≤22px 内且右手握批驻留 ≥ 1.2s（30帧）</li>
+              <li><strong>违规拦截</strong>：未按序完成全部 P1~P4 锁附即将工件移出 <code>ROI_JIG</code> 超过 1.5s，立即触发漏步声光报警</li>
+            </ul>
+          </div>
+
+          <div class="info-card" style="margin-bottom:0;">
+            <h3><span>🛡️</span> 正俯拍防遮挡与零隐私争议优势</h3>
+            <ul>
+              <li><strong>无惧防静电帽短暂遮挡</strong>：工人弯腰对孔时蓝色防静电帽可能遮挡工件上缘，状态机通过<strong>“左手进螺丝盒取钉 → 双手腕与电批延长线交汇于孔位 Pk”</strong>多证据链保持状态，彻底消除遮挡误报。</li>
+              <li><strong>单模型通吃 20 工位</strong>：统一 90° 垂直俯拍视角下，各工位手部、电批、线束视觉特征高度一致，单套 TensorRT 引擎权重即可同时推理 20 路 Batch，各工位仅需独立配置 JSON 多边形 ROI 与步骤表。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02. 系统全局物理部署架构图 -->
+    <section id="sec-deploy" class="section">
+      <div class="section-header">
+        <div>
+          <span class="section-num">Section 02 // System Deployment Architecture</span>
+          <h2 class="section-title">系统全局物理部署拓扑与 IP 网段规划</h2>
+          <p class="section-subtitle">点击拓扑图中的任意硬件设备节点，右侧实时检视该节点的 IP 地址、硬件接口、承载协议与部署红线</p>
+        </div>
+      </div>
+
+      <div class="grid-deploy">
+        <div class="panel diagram-box">
+          <svg viewBox="0 0 980 620" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+              </marker>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+              </marker>
+            </defs>
+
+            <!-- Zone 1: 中心弱电机房 + 办公网 -->
+            <rect x="18" y="16" width="944" height="175" rx="12" fill="rgba(15,23,42,0.85)" stroke="rgba(56,189,248,0.32)" stroke-width="1.5"/>
+            <text x="34" y="40" fill="#38bdf8" font-size="13" font-weight="bold" font-family="monospace">[区域 A] 中心弱电机房 (恒温防尘 + 3kVA 在线式 UPS 保护) &amp; 办公审计网</text>
+
+            <!-- Node: 办公管理端 -->
+            <g class="svg-node" data-node="admin_pc">
+              <rect class="node-bg" x="36" y="62" width="175" height="106" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="50" y="88" fill="#f1f5f9" font-size="13" font-weight="bold">质量管理审计终端</text>
+              <text x="50" y="108" fill="#94a3b8" font-size="11" font-family="monospace">IP: 10.10.x.x (办公网)</text>
+              <text x="50" y="128" fill="#7dd3fc" font-size="11">• 违规30s视频点播回放</text>
+              <text x="50" y="146" fill="#7dd3fc" font-size="11">• ROI配置 &amp; Excel导出</text>
+            </g>
+
+            <!-- Node: RTX 5090 核心主机 -->
+            <g class="svg-node active" data-node="gpu_host">
+              <rect class="node-bg" x="265" y="56" width="275" height="118" rx="8" fill="#172554" stroke="#38bdf8" stroke-width="2.2"/>
+              <text x="280" y="82" fill="#ffffff" font-size="14" font-weight="bold">RTX 5090 核心推理与业务主机</text>
+              <text x="280" y="102" fill="#38bdf8" font-size="11" font-family="monospace">eth0: 192.168.100.10 | eth1: 10.10.x.10</text>
+              <text x="280" y="122" fill="#cbd5e1" font-size="11">• DeepStream 9.2 + TensorRT 10.8 (Batch=20)</text>
+              <text x="280" y="140" fill="#cbd5e1" font-size="11">• ZLMediaKit + SOP状态机 + Modbus守护</text>
+              <text x="280" y="158" fill="#34d399" font-size="11">• PostgreSQL 16 + 4TB NVMe 违规切片盘</text>
+            </g>
+
+            <!-- Node: 核心交换机 -->
+            <g class="svg-node" data-node="core_sw">
+              <rect class="node-bg" x="590" y="64" width="165" height="102" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="604" y="90" fill="#f1f5f9" font-size="13" font-weight="bold">机房核心交换机</text>
+              <text x="604" y="110" fill="#94a3b8" font-size="11" font-family="monospace">IP: 192.168.100.1/24</text>
+              <text x="604" y="130" fill="#7dd3fc" font-size="11">• 24口千兆 + 4口万兆SFP+</text>
+              <text x="604" y="148" fill="#7dd3fc" font-size="11">• 工业视觉隔离专网 VLAN100</text>
+            </g>
+
+            <!-- Node: RAID5 NVR -->
+            <g class="svg-node" data-node="nvr">
+              <rect class="node-bg" x="795" y="64" width="150" height="102" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="809" y="90" fill="#f1f5f9" font-size="13" font-weight="bold">8盘位独立 NVR</text>
+              <text x="809" y="110" fill="#94a3b8" font-size="11" font-family="monospace">IP: 192.168.100.20</text>
+              <text x="809" y="130" fill="#34d399" font-size="11">• 6×8TB 企业盘 RAID 5</text>
+              <text x="809" y="148" fill="#34d399" font-size="11">• 30天×24h 独立母带存证</text>
+            </g>
+
+            <!-- Connections inside Zone 1 -->
+            <line x1="211" y1="115" x2="263" y2="115" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+            <text x="216" y="107" fill="#7dd3fc" font-size="10" font-family="monospace">HTTPS:443</text>
+
+            <line x1="540" y1="115" x2="588" y2="115" stroke="#38bdf8" stroke-width="2.5" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)"/>
+            <text x="544" y="105" fill="#38bdf8" font-size="10" font-family="monospace">10G Trunk</text>
+
+            <line x1="755" y1="115" x2="793" y2="115" stroke="#10b981" stroke-width="2" marker-end="url(#arrowGreen)"/>
+            <text x="757" y="105" fill="#34d399" font-size="10" font-family="monospace">80Mbps</text>
+
+            <!-- Zone 2: 车间分段弱电控制箱 -->
+            <rect x="18" y="228" width="944" height="154" rx="12" fill="rgba(15,23,42,0.85)" stroke="rgba(245,158,11,0.32)" stroke-width="1.5"/>
+            <text x="34" y="252" fill="#fbbf24" font-size="13" font-weight="bold" font-family="monospace">[区域 B] 车间产线分段弱电控制箱 (千兆 PoE+ 接入与工业 Modbus-TCP 光耦隔离控制层)</text>
+
+            <!-- Node: PoE Switch 1 & 2 -->
+            <g class="svg-node" data-node="poe_sw">
+              <rect class="node-bg" x="50" y="272" width="380" height="92" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="68" y="297" fill="#f1f5f9" font-size="13" font-weight="bold">2× 24口全千兆工业 PoE+ 接入交换机 (前段#1 / 后段#2)</text>
+              <text x="68" y="317" fill="#94a3b8" font-size="11" font-family="monospace">IP: 192.168.100.2 (#01~#10) | 192.168.100.3 (#11~#20)</text>
+              <text x="68" y="338" fill="#7dd3fc" font-size="11">• 单机 PoE 功率 ≥ 250W (IEEE 802.3af/at 一线通供电+视频回传)</text>
+              <text x="68" y="354" fill="#7dd3fc" font-size="11">• 汇聚同段相机、工位瘦终端与导轨式网络 IO 控制器</text>
+            </g>
+
+            <!-- Node: Modbus IO Modules -->
+            <g class="svg-node" data-node="modbus_io">
+              <rect class="node-bg" x="515" y="272" width="425" height="92" rx="8" fill="#131e33" stroke="#f59e0b" stroke-width="1.6"/>
+              <text x="533" y="297" fill="#fbbf24" font-size="13" font-weight="bold">3× 导轨式 16DI/16DO Modbus-TCP 网络 IO 模块 + 明纬24V电源</text>
+              <text x="533" y="317" fill="#94a3b8" font-size="11" font-family="monospace">IO#1: .100.51(01~07) | IO#2: .100.52(08~14) | IO#3: .100.53(15~20)</text>
+              <text x="533" y="338" fill="#cbd5e1" font-size="11">• 端口 TCP 502 | 共提供 48DI / 48DO (实际占用 20路DI + 40路DO)</text>
+              <text x="533" y="354" fill="#34d399" font-size="11">• 独立于工位电脑直接受控于机房服务器，工位屏关机亦不影响声光报警</text>
+            </g>
+
+            <!-- Trunk CoreSW -> PoE SW & PoE SW -> IO -->
+            <path d="M 672 166 L 672 204 L 240 204 L 240 270" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrowCyan)"/>
+            <text x="370" y="198" fill="#38bdf8" font-size="11" font-family="monospace">千兆/万兆主干光纤或六类屏蔽双绞线 (VLAN 100)</text>
+            <line x1="430" y1="318" x2="513" y2="318" stroke="#f59e0b" stroke-width="2" marker-start="url(#arrowAmber)" marker-end="url(#arrowAmber)"/>
+            <text x="438" y="310" fill="#fbbf24" font-size="10" font-family="monospace">Modbus:502</text>
+
+            <!-- Zone 3: 20个标准工位现场 -->
+            <rect x="18" y="422" width="944" height="180" rx="12" fill="rgba(15,23,42,0.85)" stroke="rgba(16,185,129,0.35)" stroke-width="1.5"/>
+            <text x="34" y="446" fill="#34d399" font-size="13" font-weight="bold" font-family="monospace">[区域 C] 产线大动作装配工位现场 (标准单元复制 × 20 工位: Workstation #01 ~ #20)</text>
+
+            <!-- Node: 20x PoE IPC -->
+            <g class="svg-node" data-node="poe_ipc">
+              <rect class="node-bg" x="45" y="468" width="270" height="116" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="62" y="494" fill="#f1f5f9" font-size="13" font-weight="bold">20× 正俯拍 PoE 工业网络相机</text>
+              <text x="62" y="514" fill="#94a3b8" font-size="11" font-family="monospace">IP: 192.168.100.101 ~ .120</text>
+              <text x="62" y="534" fill="#7dd3fc" font-size="11">• 主码流 H.264 1080p@25fps (4Mbps)</text>
+              <text x="62" y="552" fill="#7dd3fc" font-size="11">• 子码流 H.264 720p@25fps (1Mbps)</text>
+              <text x="62" y="570" fill="#34d399" font-size="11">• 90°垂直俯拍操作台 | RTSP over TCP :554</text>
+            </g>
+
+            <!-- Node: 20x Thin Client -->
+            <g class="svg-node" data-node="thin_pc">
+              <rect class="node-bg" x="355" y="468" width="275" height="116" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="372" y="494" fill="#f1f5f9" font-size="13" font-weight="bold">20× 无风扇瘦终端 + 21.5寸显示器</text>
+              <text x="372" y="514" fill="#94a3b8" font-size="11" font-family="monospace">IP: 192.168.100.201 ~ .220</text>
+              <text x="372" y="534" fill="#7dd3fc" font-size="11">• Intel N100 被动散热背挂主机 (Kiosk浏览器)</text>
+              <text x="372" y="552" fill="#7dd3fc" font-size="11">• WebRTC 拉取本工位画面 (&lt;200ms 延迟)</text>
+              <text x="372" y="570" fill="#34d399" font-size="11">• WebSocket 接收状态机 JSON 在 Canvas 画框</text>
+            </g>
+
+            <!-- Node: 20x Alarm & Button -->
+            <g class="svg-node" data-node="alarm_btn">
+              <rect class="node-bg" x="670" y="468" width="270" height="116" rx="8" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+              <text x="687" y="494" fill="#f1f5f9" font-size="13" font-weight="bold">20× 声光报警灯塔 &amp; 物理消警按钮</text>
+              <text x="687" y="514" fill="#fbbf24" font-size="11" font-family="monospace">电气直连 IO 模块 (无 IP 零软件维护)</text>
+              <text x="687" y="534" fill="#cbd5e1" font-size="11">• DC 24V 红绿双色 LED + ≥85dB 蜂鸣器</text>
+              <text x="687" y="552" fill="#cbd5e1" font-size="11">• 22mm 金属蘑菇头自复位常开按钮 (NO)</text>
+              <text x="687" y="570" fill="#f87171" font-size="11">• 违规红灯鸣叫 -&gt; 人工按键消警恢复绿灯</text>
+            </g>
+
+            <!-- Vertical Drop Connections to Zone 3 -->
+            <line x1="180" y1="364" x2="180" y2="466" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+            <text x="82" y="405" fill="#7dd3fc" font-size="10" font-family="monospace">Cat6 STP (PoE+RTSP)</text>
+
+            <path d="M 330 364 L 330 400 L 490 400 L 490 466" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrowGreen)"/>
+            <text x="352" y="394" fill="#34d399" font-size="10" font-family="monospace">Cat6 (WebRTC + WS:8000)</text>
+
+            <line x1="795" y1="364" x2="795" y2="466" stroke="#f59e0b" stroke-width="2.2" marker-start="url(#arrowAmber)" marker-end="url(#arrowAmber)"/>
+            <text x="678" y="405" fill="#fbbf24" font-size="10" font-family="monospace">RVV控制线 (24V DO / 干接点DI)</text>
+          </svg>
+        </div>
+
+        <!-- Node Detail Inspector -->
+        <aside class="inspector-card">
+          <span id="inspBadge" class="inspector-badge">核心算力与业务节点</span>
+          <div id="inspTitle" class="inspector-title">RTX 5090 核心推理与业务主机</div>
+          <p id="inspDesc" style="font-size:0.84rem; color:var(--text-secondary);">
+            利旧厂家现有 RTX 5090 (32GB) 显卡，单机容器化承载 20 路流媒体分发、DeepStream 零拷贝双模型推理、SOP 有限状态机、Modbus 报警守护与违规证据库。
+          </p>
+          <div id="inspSpecs" class="kv-list">
+            <div class="kv-item">
+              <div class="kv-key">网络接口与 IP 规划</div>
+              <div class="kv-val">eth0: 192.168.100.10/24 (视觉专网)<br>eth1: 10.10.x.10/24 (工厂管理网)</div>
+            </div>
+            <div class="kv-item">
+              <div class="kv-key">开放监听端口</div>
+              <div class="kv-val">TCP 8554(内环RTSP), TCP 8080/UDP 8000(WebRTC), TCP 8000(WS/REST), HTTPS 443</div>
+            </div>
+            <div class="kv-item">
+              <div class="kv-key">硬件准入与功耗红线</div>
+              <div class="kv-val">ATX 3.1 ≥1200W原生电源 | 内存≥64GB | 4TB NVMe证据盘 | 启动锁定 nvidia-smi -pl 450</div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 03. 硬件端子级电气连接与协议联动模拟器 -->
+    <section id="sec-wiring" class="section">
+      <div class="section-header">
+        <div>
+          <span class="section-num">Section 03 // Hardware Terminal Wiring &amp; Modbus-TCP</span>
+          <h2 class="section-title">硬件端子级电气连接与声光报警/物理消警联动机制</h2>
+          <p class="section-subtitle">展示弱电箱内 DC 24V 电源、Modbus-TCP 网络 IO 模块与工位报警灯、消警按钮的真实端子回路，可点击按钮测试协议报文</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="sim-toolbar">
+          <span style="font-size:0.84rem; color:var(--text-secondary); margin-right:0.35rem;">电气与协议状态交互演示 (#01工位)：</span>
+          <button class="sim-btn normal active" onclick="setWiringState('normal')">① 正常装配状态 (DO0闭合=绿灯)</button>
+          <button class="sim-btn alarm" onclick="setWiringState('alarm')">② 触发 SOP 漏步违规 (Modbus 0x0F 切红灯蜂鸣)</button>
+          <button class="sim-btn reset" onclick="setWiringState('reset')">③ 按下物理消警按钮 (DI0导通上升沿消警)</button>
+        </div>
+
+        <div class="diagram-box">
+          <svg id="wiringSvg" viewBox="0 0 960 330" xmlns="http://www.w3.org/2000/svg">
+            <!-- Left: DC 24V Power Supply -->
+            <rect x="24" y="55" width="170" height="220" rx="10" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+            <text x="42" y="84" fill="#f1f5f9" font-size="13" font-weight="bold">明纬导轨开关电源</text>
+            <text x="42" y="103" fill="#94a3b8" font-size="11" font-family="monospace">AC 220V -&gt; DC 24V/5A</text>
+            <circle cx="168" cy="145" r="7" fill="#ef4444"/>
+            <text x="115" y="149" fill="#fca5a5" font-size="12" font-family="monospace">+24V</text>
+            <circle cx="168" cy="215" r="7" fill="#38bdf8"/>
+            <text x="95" y="219" fill="#7dd3fc" font-size="12" font-family="monospace">0V (GND)</text>
+
+            <!-- Center: Modbus-TCP IO Module -->
+            <rect x="295" y="26" width="320" height="278" rx="10" fill="#172554" stroke="#38bdf8" stroke-width="2"/>
+            <text x="315" y="52" fill="#ffffff" font-size="13" font-weight="bold">16DI/16DO Modbus-TCP 网络 IO 模块 #1</text>
+            <text x="315" y="70" fill="#38bdf8" font-size="11" font-family="monospace">IP: 192.168.100.51 | TCP Port: 502 | UnitID: 0x01</text>
+
+            <!-- Terminals Left of IO -->
+            <circle cx="315" cy="115" r="6" fill="#ef4444"/>
+            <text x="328" y="119" fill="#cbd5e1" font-size="11" font-family="monospace">VCC (+24V供电)</text>
+            <circle cx="315" cy="145" r="6" fill="#ef4444"/>
+            <text x="328" y="149" fill="#cbd5e1" font-size="11" font-family="monospace">DO_COM0 (公共端+24V)</text>
+            <circle cx="315" cy="215" r="6" fill="#38bdf8"/>
+            <text x="328" y="219" fill="#cbd5e1" font-size="11" font-family="monospace">GND &amp; DI_COM (0V公共端)</text>
+
+            <!-- Internal Relays & Optocoupler -->
+            <rect x="475" y="102" width="122" height="44" rx="6" fill="#0f172a" stroke="#334155"/>
+            <text x="485" y="120" fill="#34d399" font-size="11" font-family="monospace">DO_00 (Coil 0x00)</text>
+            <text id="relay0Text" x="485" y="137" fill="#10b981" font-size="11" font-weight="bold">状态: 闭合 (ON)</text>
+
+            <rect x="475" y="160" width="122" height="44" rx="6" fill="#0f172a" stroke="#334155"/>
+            <text x="485" y="178" fill="#f87171" font-size="11" font-family="monospace">DO_01 (Coil 0x01)</text>
+            <text id="relay1Text" x="485" y="195" fill="#64748b" font-size="11" font-weight="bold">状态: 断开 (OFF)</text>
+
+            <rect x="475" y="228" width="122" height="52" rx="6" fill="#0f172a" stroke="#334155"/>
+            <text x="485" y="247" fill="#fbbf24" font-size="11" font-family="monospace">DI_00 (光耦输入)</text>
+            <text id="di0Text" x="485" y="266" fill="#64748b" font-size="11" font-weight="bold">输入: 0 (未按下)</text>
+
+            <!-- Right: Workstation Tower Light & Reset Button -->
+            <!-- Tower Light -->
+            <rect x="735" y="34" width="195" height="162" rx="10" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+            <text x="752" y="58" fill="#f1f5f9" font-size="13" font-weight="bold">#01 工位声光报警灯塔</text>
+            <circle id="lampGreen" cx="780" cy="102" r="20" fill="#10b981" stroke="#ffffff" stroke-width="1.5"/>
+            <text x="812" y="106" fill="#cbd5e1" font-size="12">绿灯 (合规常亮)</text>
+            <circle id="lampRed" cx="780" cy="154" r="20" fill="#33181a" stroke="#7f1d1d" stroke-width="1.5"/>
+            <text id="lampRedLabel" x="812" y="158" fill="#94a3b8" font-size="12">红灯 + 85dB蜂鸣</text>
+
+            <!-- Reset Button -->
+            <rect x="735" y="214" width="195" height="92" rx="10" fill="#131e33" stroke="#475569" stroke-width="1.5"/>
+            <text x="752" y="238" fill="#f1f5f9" font-size="13" font-weight="bold">#01 物理消警复位按钮</text>
+            <circle id="btnCircle" cx="780" cy="272" r="17" fill="#1e293b" stroke="#fbbf24" stroke-width="2.5"/>
+            <text id="btnStateText" x="810" y="276" fill="#cbd5e1" font-size="12">常开干接点 (NO)</text>
+
+            <!-- Power Wires -->
+            <path d="M 175 145 L 309 145 M 245 145 L 245 115 L 309 115" fill="none" stroke="#ef4444" stroke-width="2.5"/>
+            <line x1="175" y1="215" x2="309" y2="215" stroke="#38bdf8" stroke-width="2.5"/>
+            <!-- Common 0V wire to Lamp GND and Button NO-2 -->
+            <path d="M 245 215 L 245 316 L 705 316 L 705 182 L 735 182" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5 3"/>
+            <line x1="705" y1="285" x2="763" y2="285" stroke="#38bdf8" stroke-width="2"/>
+            <text x="415" y="326" fill="#7dd3fc" font-size="10" font-family="monospace">0V (GND) 共地回路 -&gt; 报警灯公共负极 &amp; 消警按钮回路端</text>
+
+            <!-- Dynamic Controlled Wires -->
+            <line id="wireGreen" x1="597" y1="122" x2="760" y2="102" stroke="#10b981" stroke-width="3.5" class="animated-flow"/>
+            <line id="wireRed" x1="597" y1="180" x2="760" y2="154" stroke="#475569" stroke-width="2"/>
+            <line id="wireDi" x1="763" y1="262" x2="597" y2="254" stroke="#475569" stroke-width="2"/>
+          </svg>
+        </div>
+
+        <!-- Real-time Modbus HEX Frame Console -->
+        <div id="modbusConsole" class="hex-console">
+          <div class="hex-line"><span class="hex-ok">[当前链路状态]</span> 工位 #01 正常装配作业中 — 绿灯常亮 (Coil 0x0000 = 1, Coil 0x0001 = 0)</div>
+          <div class="hex-line">Modbus-TCP TX -&gt; 192.168.100.51:502 : <span class="hex-highlight">00 01 00 00 00 08 01 0F 00 00 00 02 01 01</span> (功能码 0x0F 写双线圈: DO0=ON, DO1=OFF)</div>
+          <div class="hex-line">后台轮询线程 (20Hz) 持续执行功能码 0x02 监听 DI_00 ~ DI_06 物理按钮离散输入...</div>
+        </div>
+
+        <!-- 20-Station Address Auto Calculator -->
+        <div class="calc-bar">
+          <strong style="font-size:0.85rem; color:var(--accent-cyan);">🔧 20工位 IO 点位与 Modbus 报文速查器：</strong>
+          <label for="stationSelect" style="font-size:0.83rem; color:var(--text-secondary);">选择工位号：</label>
+          <select id="stationSelect" onchange="updateStationCalc()"></select>
+          <div id="calcOutput" class="calc-result"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. 容器化软件分层架构 -->
+    <section id="sec-software" class="section">
+      <div class="section-header">
+        <div>
+          <span class="section-num">Section 04 // Containerized Software Architecture</span>
+          <h2 class="section-title">单机六容器解耦软件分层架构（Ubuntu 24.04 + Docker）</h2>
+          <p class="section-subtitle">围绕 DeepStream 9.2 NVMM 显存零拷贝流水线构建，推理与业务控制完全解耦，零 NVENC 视频重编码开销</p>
+        </div>
+      </div>
+
+      <div class="panel diagram-box">
+        <svg viewBox="0 0 980 510" xmlns="http://www.w3.org/2000/svg">
+          <!-- Layer 1: Presentation -->
+          <rect x="20" y="18" width="940" height="86" rx="10" fill="rgba(56,189,248,0.07)" stroke="rgba(56,189,248,0.35)"/>
+          <text x="36" y="40" fill="#38bdf8" font-size="12" font-weight="bold" font-family="monospace">L1 终端无插件 Web 渲染层 (Browser Presentation Layer)</text>
+          <rect x="40" y="50" width="440" height="42" rx="6" fill="#131e33" stroke="#38bdf8"/>
+          <text x="58" y="75" fill="#f1f5f9" font-size="12" font-weight="bold">20× 工位 Kiosk 看板：WebRTC &lt;video&gt; 实时流 + HTML5 &lt;canvas&gt; 动态矢量框叠加</text>
+          <rect x="505" y="50" width="435" height="42" rx="6" fill="#131e33" stroke="#475569"/>
+          <text x="525" y="75" fill="#f1f5f9" font-size="12" font-weight="bold">质量管理审计后台：多边形 ROI 画板 + SOP 步骤配置 + 30s 违规切片回放与导出</text>
+
+          <!-- Layer 2: Business & Control Services -->
+          <rect x="20" y="124" width="940" height="112" rx="10" fill="rgba(16,185,129,0.07)" stroke="rgba(16,185,129,0.35)"/>
+          <text x="36" y="146" fill="#34d399" font-size="12" font-weight="bold" font-family="monospace">L2 业务规则、状态机与工业 IO 控制层 (Application &amp; Control Containers)</text>
+
+          <rect x="40" y="158" width="215" height="64" rx="6" fill="#131e33" stroke="#10b981"/>
+          <text x="54" y="180" fill="#ffffff" font-size="12" font-weight="bold">[容器1] API &amp; WS 实时网关</text>
+          <text x="54" y="198" fill="#94a3b8" font-size="11" font-family="monospace">FastAPI / Uvicorn :8000</text>
+          <text x="54" y="214" fill="#34d399" font-size="10">20频道 WebSocket 25Hz 推送</text>
+
+          <rect x="270" y="158" width="245" height="64" rx="6" fill="#131e33" stroke="#10b981"/>
+          <text x="284" y="180" fill="#ffffff" font-size="12" font-weight="bold">[容器2] SOP 有限状态机引擎</text>
+          <text x="284" y="198" fill="#94a3b8" font-size="11" font-family="monospace">20工位协程 + Homography校准</text>
+          <text x="284" y="214" fill="#34d399" font-size="10">空间碰撞 + 时间窗防抖 + 漏步判定</text>
+
+          <rect x="530" y="158" width="200" height="64" rx="6" fill="#131e33" stroke="#10b981"/>
+          <text x="544" y="180" fill="#ffffff" font-size="12" font-weight="bold">[容器3] 违规取证编排服务</text>
+          <text x="544" y="198" fill="#94a3b8" font-size="11" font-family="monospace">OSD快照合成 + 切片调度</text>
+          <text x="544" y="214" fill="#34d399" font-size="10">截取违规前15s + 后15s MP4</text>
+
+          <rect x="745" y="158" width="195" height="64" rx="6" fill="#131e33" stroke="#f59e0b"/>
+          <text x="759" y="180" fill="#fbbf24" font-size="12" font-weight="bold">[容器4] Modbus IO 守护进程</text>
+          <text x="759" y="198" fill="#94a3b8" font-size="11" font-family="monospace">Async Modbus-TCP Pool</text>
+          <text x="759" y="214" fill="#fcd34d" font-size="10">50ms 读DI消警 / 毫秒级写DO报警</text>
+
+          <!-- Layer 3: Media & GPU Zero-Copy Pipeline -->
+          <rect x="20" y="256" width="940" height="128" rx="10" fill="rgba(59,130,246,0.1)" stroke="rgba(56,189,248,0.45)"/>
+          <text x="36" y="278" fill="#7dd3fc" font-size="12" font-weight="bold" font-family="monospace">L3 流媒体分发与 RTX 5090 显存零拷贝推理层 (Media &amp; GPU Inference Containers)</text>
+
+          <rect x="40" y="292" width="235" height="78" rx="6" fill="#172554" stroke="#38bdf8"/>
+          <text x="54" y="314" fill="#ffffff" font-size="12" font-weight="bold">[容器5] ZLMediaKit 流媒体网关</text>
+          <text x="54" y="332" fill="#7dd3fc" font-size="11">• 单次拉取20路相机主/子码流</text>
+          <text x="54" y="348" fill="#7dd3fc" font-size="11">• 子码流零转码直出 WebRTC</text>
+          <text x="54" y="364" fill="#34d399" font-size="11">• 内存环形 GOP 缓存供秒级切片</text>
+
+          <rect x="295" y="292" width="645" height="78" rx="6" fill="#172554" stroke="#38bdf8" stroke-width="2"/>
+          <text x="312" y="313" fill="#ffffff" font-size="12" font-weight="bold">[容器6] NVIDIA DeepStream 9.2 + TensorRT 10.8 引擎 (Blackwell sm_120 显存直通流水线)</text>
+          <!-- Pipeline stages inside DeepStream -->
+          <rect x="312" y="325" width="110" height="34" rx="4" fill="#0f172a" stroke="#38bdf8"/>
+          <text x="320" y="346" fill="#7dd3fc" font-size="11" font-family="monospace">2×NVDEC硬解</text>
+          <text x="427" y="346" fill="#38bdf8" font-size="13">→</text>
+          <rect x="443" y="325" width="112" height="34" rx="4" fill="#0f172a" stroke="#38bdf8"/>
+          <text x="451" y="346" fill="#7dd3fc" font-size="11" font-family="monospace">Batch=20 Mux</text>
+          <text x="560" y="346" fill="#38bdf8" font-size="13">→</text>
+          <rect x="576" y="325" width="115" height="34" rx="4" fill="#0f172a" stroke="#10b981"/>
+          <text x="584" y="346" fill="#34d399" font-size="11" font-family="monospace">YOLO11s Det</text>
+          <text x="696" y="346" fill="#38bdf8" font-size="13">→</text>
+          <rect x="712" y="325" width="108" height="34" rx="4" fill="#0f172a" stroke="#10b981"/>
+          <text x="719" y="346" fill="#34d399" font-size="11" font-family="monospace">Tracker+Pose</text>
+          <text x="824" y="346" fill="#38bdf8" font-size="13">→</text>
+          <rect x="838" y="325" width="88" height="34" rx="4" fill="#0f172a" stroke="#f59e0b"/>
+          <text x="845" y="346" fill="#fbbf24" font-size="11" font-family="monospace">C++ Probe</text>
+
+          <!-- Layer 4: Messaging & Persistence -->
+          <rect x="20" y="404" width="940" height="88" rx="10" fill="rgba(148,163,184,0.07)" stroke="rgba(148,163,184,0.28)"/>
+          <text x="36" y="426" fill="#cbd5e1" font-size="12" font-weight="bold" font-family="monospace">L4 高速进程间总线与持久化基础设施层 (IPC Bus &amp; Storage Layer)</text>
+
+          <rect x="40" y="438" width="215" height="42" rx="6" fill="#131e33" stroke="#475569"/>
+          <text x="54" y="463" fill="#fcd34d" font-size="11" font-family="monospace">ZeroMQ IPC (500帧/s无锁总线)</text>
+
+          <rect x="272" y="438" width="205" height="42" rx="6" fill="#131e33" stroke="#475569"/>
+          <text x="288" y="463" fill="#f87171" font-size="11" font-family="monospace">Redis 7 (实时状态缓存/事件队列)</text>
+
+          <rect x="494" y="438" width="215" height="42" rx="6" fill="#131e33" stroke="#475569"/>
+          <text x="508" y="463" fill="#7dd3fc" font-size="11" font-family="monospace">PostgreSQL 16 (违规消警台账库)</text>
+
+          <rect x="726" y="438" width="214" height="42" rx="6" fill="#131e33" stroke="#475569"/>
+          <text x="740" y="463" fill="#34d399" font-size="11" font-family="monospace">4TB NVMe (/data/evidence 切片卷)</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 05. 全链路四平面数据流向图 -->
+    <section id="sec-dataflow" class="section">
+      <div class="section-header">
+        <div>
+          <span class="section-num">Section 05 // End-to-End Data Flow Planes</span>
+          <h2 class="section-title">全链路四大解耦数据流向与带宽/延迟预算</h2>
+          <p class="section-subtitle">点击上方平面切换按钮，单独高亮检视媒体流、AI 元数据流、硬件控制流与违规取证流的数据路径</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="plane-tabs">
+          <button class="plane-tab active" onclick="filterPlane('all', this)">全部四大平面总览</button>
+          <button class="plane-tab" onclick="filterPlane('media', this)">① 实时媒体流平面 (RTSP / WebRTC)</button>
+          <button class="plane-tab" onclick="filterPlane('meta', this)">② AI 结构化元数据流 (ZeroMQ / WebSocket)</button>
+          <button class="plane-tab" onclick="filterPlane('ctrl', this)">③ 工业硬件控制流 (Modbus-TCP :502)</button>
+          <button class="plane-tab" onclick="filterPlane('evid', this)">④ 违规取证存储流 (30s MP4 / PostgreSQL)</button>
+        </div>
+
+        <div class="diagram-box">
+          <svg viewBox="0 0 960 360" xmlns="http://www.w3.org/2000/svg">
+            <!-- Static Nodes -->
+            <rect x="24" y="130" width="130" height="90" rx="8" fill="#131e33" stroke="#64748b" stroke-width="1.5"/>
+            <text x="40" y="165" fill="#fff" font-size="13" font-weight="bold">20× 工位相机</text>
+            <text x="40" y="185" fill="#94a3b8" font-size="11" font-family="monospace">H.264 双码流</text>
+            <text x="40" y="203" fill="#7dd3fc" font-size="10">主4M + 子1M</text>
+
+            <rect x="230" y="24" width="150" height="68" rx="8" fill="#131e33" stroke="#64748b" stroke-width="1.5"/>
+            <text x="248" y="54" fill="#fff" font-size="13" font-weight="bold">RAID5 独立 NVR</text>
+            <text x="248" y="74" fill="#34d399" font-size="11">30天×24h 全量录像</text>
+
+            <rect x="230" y="130" width="150" height="90" rx="8" fill="#172554" stroke="#38bdf8" stroke-width="1.8"/>
+            <text x="252" y="164" fill="#fff" font-size="13" font-weight="bold">ZLMediaKit</text>
+            <text x="246" y="184" fill="#7dd3fc" font-size="11">拉流复用 / WebRTC</text>
+            <text x="246" y="202" fill="#7dd3fc" font-size="10">内存 15s 环形缓存</text>
+
+            <rect x="445" y="130" width="165" height="90" rx="8" fill="#172554" stroke="#38bdf8" stroke-width="1.8"/>
+            <text x="462" y="164" fill="#fff" font-size="13" font-weight="bold">DeepStream 9.2</text>
+            <text x="462" y="184" fill="#34d399" font-size="11">RTX 5090 显存推理</text>
+            <text x="462" y="202" fill="#94a3b8" font-size="10">Det + Pose + Tracker</text>
+
+            <rect x="670" y="130" width="145" height="90" rx="8" fill="#131e33" stroke="#10b981" stroke-width="1.8"/>
+            <text x="685" y="164" fill="#fff" font-size="13" font-weight="bold">SOP 状态机引擎</text>
+            <text x="685" y="184" fill="#34d399" font-size="11">工序校验 &amp; 网关</text>
+            <text x="685" y="202" fill="#94a3b8" font-size="10">WS :8000 | Modbus</text>
+
+            <rect x="838" y="24" width="106" height="82" rx="8" fill="#131e33" stroke="#38bdf8" stroke-width="1.5"/>
+            <text x="850" y="55" fill="#fff" font-size="12" font-weight="bold">20× 工位屏幕</text>
+            <text x="850" y="74" fill="#7dd3fc" font-size="10">Video + Canvas</text>
+            <text x="850" y="92" fill="#34d399" font-size="10">延迟 &lt; 200ms</text>
+
+            <rect x="838" y="134" width="106" height="82" rx="8" fill="#131e33" stroke="#f59e0b" stroke-width="1.5"/>
+            <text x="850" y="164" fill="#fbbf24" font-size="12" font-weight="bold">网络IO+灯/钮</text>
+            <text x="850" y="183" fill="#cbd5e1" font-size="10">24V红绿灯蜂鸣</text>
+            <text x="850" y="200" fill="#cbd5e1" font-size="10">物理按钮消警</text>
+
+            <rect x="550" y="270" width="265" height="70" rx="8" fill="#131e33" stroke="#a855f7" stroke-width="1.5"/>
+            <text x="568" y="298" fill="#e9d5ff" font-size="13" font-weight="bold">PostgreSQL 台账 + 4TB NVMe 切片库</text>
+            <text x="568" y="319" fill="#cbd5e1" font-size="11">带框抓拍 JPG + 前后15s MP4 + 消警耗时记录</text>
+
+            <!-- Plane 1: Media Flows (Cyan) -->
+            <g class="flow-group" data-plane="media">
+              <path d="M 105 130 L 105 58 L 228 58" fill="none" stroke="#38bdf8" stroke-width="3" class="animated-flow"/>
+              <text x="115" y="48" fill="#38bdf8" font-size="10" font-family="monospace">① RTSP主码流 80Mbps</text>
+
+              <line x1="154" y1="175" x2="228" y2="175" stroke="#38bdf8" stroke-width="3" class="animated-flow"/>
+              <text x="158" y="165" fill="#38bdf8" font-size="10" font-family="monospace">② RTSP 100M</text>
+
+              <line x1="380" y1="175" x2="443" y2="175" stroke="#38bdf8" stroke-width="3" class="animated-flow"/>
+              <text x="385" y="165" fill="#38bdf8" font-size="10" font-family="monospace">③ 环回主码流</text>
+
+              <path d="M 305 130 L 305 104 L 805 104 L 805 55 L 836 55" fill="none" stroke="#38bdf8" stroke-width="2.8" class="animated-flow"/>
+              <text x="455" y="96" fill="#7dd3fc" font-size="11" font-family="monospace">④ WebRTC 子码流直通 (720p H.264 零转码, 1Mbps×20)</text>
+            </g>
+
+            <!-- Plane 2: AI Metadata Flows (Green) -->
+            <g class="flow-group" data-plane="meta">
+              <line x1="610" y1="175" x2="668" y2="175" stroke="#10b981" stroke-width="3" class="animated-flow"/>
+              <text x="612" y="162" fill="#34d399" font-size="10" font-family="monospace">⑤ ZMQ 500fps</text>
+
+              <path d="M 742 130 L 742 78 L 836 78" fill="none" stroke="#10b981" stroke-width="2.5" class="animated-flow"/>
+              <text x="747" y="70" fill="#34d399" font-size="10" font-family="monospace">⑥ WS JSON 25Hz</text>
+            </g>
+
+            <!-- Plane 3: Industrial Control Flows (Amber) -->
+            <g class="flow-group" data-plane="ctrl">
+              <line x1="815" y1="175" x2="836" y2="175" stroke="#f59e0b" stroke-width="3.5" class="animated-flow"/>
+              <text x="765" y="236" fill="#fbbf24" font-size="10" font-family="monospace">⑦ Modbus-TCP :502 (写DO报警 / 50ms读DI消警)</text>
+            </g>
+
+            <!-- Plane 4: Evidence Storage Flows (Purple) -->
+            <g class="flow-group" data-plane="evid">
+              <line x1="720" y1="220" x2="720" y2="268" stroke="#a855f7" stroke-width="2.5" class="animated-flow"/>
+              <text x="728" y="250" fill="#d8b4fe" font-size="10" font-family="monospace">⑧ 写抓拍图与台账</text>
+
+              <path d="M 680 220 L 680 250 L 335 250 L 335 220" fill="none" stroke="#a855f7" stroke-width="2" stroke-dasharray="4 3"/>
+              <text x="415" y="244" fill="#d8b4fe" font-size="10" font-family="monospace">⑨ HTTP触发截取前后15s环存</text>
+
+              <path d="M 295 220 L 295 305 L 548 305" fill="none" stroke="#a855f7" stroke-width="2.5" class="animated-flow"/>
+              <text x="345" y="297" fill="#d8b4fe" font-size="10" font-family="monospace">⑩ 导出 30s MP4 证据文件落盘</text>
+            </g>
+          </svg>
+        </div>
+
+        <div id="planeSummary" class="hex-console" style="margin-top:0.9rem;">
+          <strong>[全局四平面解耦设计要点]</strong> 相机仅需维持 2 路 RTSP 输出（NVR + ZLMediaKit）；工位屏幕通过 WebRTC 直接解码相机原生 H.264 子码流，配合 WebSocket 推送的归一化坐标在前端 Canvas 完成画框，<strong>RTX 5090 全程 0 路 NVENC 视频重编码</strong>，彻底避开消费级显卡 8~12 路编码会话锁死限制。
+        </div>
+      </div>
+    </section>
+
+    <!-- 06. 模块间通信协议矩阵与报文规范 -->
+    <section id="sec-protocols" class="section">
+      <div class="section-header">
+        <div>
+          <span class="section-num">Section 06 // Inter-Module Communication Protocols</span>
+          <h2 class="section-title">全模块通信协议矩阵与报文级接口规范</h2>
+          <p class="section-subtitle">可直接用于软硬件联调的端口、传输协议、载荷编码与标准报文帧定义</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>协议编号</th>
+                <th>源模块</th>
+                <th>目标模块</th>
+                <th>协议栈</th>
+                <th>端口 / 端点</th>
+                <th>数据编码格式</th>
+                <th>吞吐频率 / 延迟指标</th>
+                <th>容错与重连机制</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>P-01</code></td>
+                <td>20× 正俯拍 PoE 相机</td>
+                <td>RAID5 NVR &amp; ZLMediaKit</td>
+                <td><code>RTSP over TCP</code></td>
+                <td><code>TCP 554</code></td>
+                <td>H.264 Main Profile (CBR, 无B帧, GOP=25)</td>
+                <td>主 4Mbps / 子 1Mbps (25fps)</td>
+                <td>TCP 交织传输防花屏；断流 3s 自动重拉</td>
+              </tr>
+              <tr>
+                <td><code>P-02</code></td>
+                <td>ZLMediaKit 流媒体</td>
+                <td>20× 工位瘦终端浏览器</td>
+                <td><code>HTTP WHEP</code> + <code>WebRTC</code></td>
+                <td><code>TCP 8080</code> / <code>UDP 8000</code></td>
+                <td>SDP 信令 + <code>DTLS/SRTP</code> H.264 直通</td>
+                <td>1Mbps / 工位 | 延迟 &lt; 180ms</td>
+                <td>ICE Keepalive；断连前端 2s 自动重协商</td>
+              </tr>
+              <tr>
+                <td><code>P-03</code></td>
+                <td>DeepStream C++ Probe</td>
+                <td>SOP 状态机核心引擎</td>
+                <td><code>ZeroMQ PUB/SUB</code></td>
+                <td><code>ipc:///tmp/ds_meta.sock</code></td>
+                <td>MessagePack / UTF-8 JSON</td>
+                <td>500 帧/秒 (20路×25fps) | &lt; 2ms</td>
+                <td>Unix Domain 无锁队列，<code>SNDHWM=100</code></td>
+              </tr>
+              <tr>
+                <td><code>P-04</code></td>
+                <td>SOP 状态机网关</td>
+                <td>20× 工位瘦终端 Canvas</td>
+                <td><code>WebSocket</code></td>
+                <td><code>ws://.100.10:8000/ws/station/{id}</code></td>
+                <td>UTF-8 JSON (坐标框+步骤+告警)</td>
+                <td>20~25 Hz (~1.2KB/包) | &lt; 15ms</td>
+                <td>5s Ping/Pong 保活；指数退避重连</td>
+              </tr>
+              <tr>
+                <td><code>P-05</code></td>
+                <td>Modbus IO 守护进程</td>
+                <td>3× 16DI/16DO 网络 IO</td>
+                <td><code>Modbus-TCP</code></td>
+                <td><code>TCP 502</code> (.51 / .52 / .53)</td>
+                <td>二进制 MBAP(7B) + PDU 报文帧</td>
+                <td>DI轮询 20Hz | DO写响应 &lt; 10ms</td>
+                <td>长连接池 + 100ms 硬件按钮防抖滤波</td>
+              </tr>
+              <tr>
+                <td><code>P-06</code></td>
+                <td>取证服务 / 审计后台</td>
+                <td>ZLMediaKit / FastAPI</td>
+                <td><code>RESTful HTTP/1.1</code></td>
+                <td><code>TCP 8000 / 8080</code></td>
+                <td><code>application/json</code> &amp; <code>video/mp4</code></td>
+                <td>违规事件触发 (前后各15s切片)</td>
+                <td>幂等 <code>event_id</code> 主键事务落库</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Protocol Payload Tabs -->
+        <div class="proto-tabs">
+          <button class="proto-tab active" onclick="switchProto('p1', this)">P-01/02 RTSP &amp; WebRTC</button>
+          <button class="proto-tab" onclick="switchProto('p3', this)">P-03 ZeroMQ 推理元数据</button>
+          <button class="proto-tab" onclick="switchProto('p4', this)">P-04 WebSocket 工位画框报文</button>
+          <button class="proto-tab" onclick="switchProto('p5', this)">P-05 Modbus-TCP 寄存器与HEX帧</button>
+          <button class="proto-tab" onclick="switchProto('p6', this)">P-06 违规留痕与30s切片台账</button>
+        </div>
+
+        <!-- Pane P1/P2 -->
+        <div id="pane-p1" class="proto-pane active">
+          <div class="code-card">
+            <div class="code-header">
+              <span>相机强制编码规范与 RTSP / WebRTC WHEP 接入端点定义</span>
+              <button class="copy-btn" onclick="copyCode('code-p1', this)">复制报文规范</button>
+            </div>
+            <pre id="code-p1"># 1. 20台工业 PoE 相机统一编码配置基线
+Video Codec      : H.264 Main Profile (严禁开启 H.265/Smart264，保障浏览器原生 WebRTC 硬解)
+B-Frames         : 0 (关闭 B 帧消除解码重排序延迟)
+Main Stream      : 1920x1080 @ 25fps, CBR 4096 kbps, I-Frame Interval (GOP) = 25
+Sub Stream       : 1280x720  @ 25fps, CBR 1024 kbps, I-Frame Interval (GOP) = 25
+RTSP Transport   : Interleaved RTSP over TCP (Port 554)
+
+# 2. 标准拉流地址模板 (以 #05 工位 IPC 192.168.100.105 为例)
+[主码流 -> NVR &amp; ZLMediaKit] rtsp://admin:&lt;password&gt;@192.168.100.105:554/Streaming/Channels/101
+[子码流 -> ZLMediaKit分发]   rtsp://admin:&lt;password&gt;@192.168.100.105:554/Streaming/Channels/102
+
+# 3. 工位终端浏览器 WebRTC WHEP 播放信令交互
+POST http://192.168.100.10:8080/index/api/webrtc?app=live&amp;stream=ws05_sub&amp;type=play HTTP/1.1
+Content-Type: application/sdp
+
+v=0
+o=- 4611731400430051336 2 IN IP4 127.0.0.1
+... (Browser WebRTC SDP Offer, recvonly H264/90000)</pre>
+          </div>
+        </div>
+
+        <!-- Pane P3 -->
+        <div id="pane-p3" class="proto-pane">
+          <div class="code-card">
+            <div class="code-header">
+              <span>DeepStream C++ Pad Probe -&gt; SOP 状态机引擎 (ZeroMQ PUB/SUB: ipc:///tmp/ds_meta.sock)</span>
+              <button class="copy-btn" onclick="copyCode('code-p3', this)">复制 JSON</button>
+            </div>
+            <pre id="code-p3">{
+  "station_id": "WS05",
+  "stream_idx": 4,
+  "frame_num": 158920,
+  "timestamp_ms": 1796895080125,
+  "objects": [
+    {
+      "track_id": 12,
+      "class_name": "workpiece_housing",
+      "conf": 0.96,
+      "bbox_norm": [0.281, 0.165, 0.545, 0.852],
+      "anchor_kpts": [[0.295, 0.180], [0.520, 0.275], [0.532, 0.780], [0.305, 0.840]]
+    },
+    {
+      "track_id": 19,
+      "class_name": "electric_screwdriver",
+      "conf": 0.94,
+      "bbox_norm": [0.492, 0.458, 0.580, 0.775],
+      "tool_kpts": [[0.552, 0.470], [0.503, 0.768]]
+    }
+  ],
+  "operator_pose": {
+    "left_wrist":  [0.495, 0.812, 0.91],
+    "right_wrist": [0.538, 0.610, 0.95],
+    "left_elbow":  [0.560, 0.940, 0.86],
+    "right_elbow": [0.642, 0.420, 0.89]
+  }
+}</pre>
+          </div>
+        </div>
+
+        <!-- Pane P4 -->
+        <div id="pane-p4" class="proto-pane">
+          <div class="code-card">
+            <div class="code-header">
+              <span>SOP 状态机 -&gt; 工位终端浏览器 (WebSocket: ws://192.168.100.10:8000/ws/station/WS05)</span>
+              <button class="copy-btn" onclick="copyCode('code-p4', this)">复制 JSON</button>
+            </div>
+            <pre id="code-p4">{
+  "msg_type": "FRAME_STATE",
+  "station_id": "WS05",
+  "station_name": "05工位-灯壳总成电批锁附",
+  "status": "ALARM",
+  "cycle_count_today": 342,
+  "active_alarm": {
+    "event_id": "ALM-20261210-WS05-0012",
+    "code": "STEP_SKIPPED",
+    "title": "工序漏步报警：未锁附 #4 号定位螺孔！",
+    "guide": "请补打 #4 号红色闪烁孔位螺丝，完成后按下工位右侧【物理消警按钮】",
+    "triggered_at": "2026-12-10T17:30:12.420+08:00"
+  },
+  "sop_steps": [
+    {"step_no": 1, "name": "放置工件入白色定位治具", "state": "DONE",      "duration_s": 1.8},
+    {"step_no": 2, "name": "锁附上部 P1 / P2 螺孔",  "state": "DONE",      "duration_s": 4.5},
+    {"step_no": 3, "name": "锁附下部 P3 / P4 螺孔",  "state": "VIOLATION", "duration_s": 2.1},
+    {"step_no": 4, "name": "插接白色排线并移出下料", "state": "PENDING",   "duration_s": 0.0}
+  ],
+  "canvas_overlays": {
+    "rois": [
+      {"id": "ROI_SCREW", "label": "螺丝盒", "color": "#38bdf8", "rect": [0.342, 0.802, 0.464, 0.925]},
+      {"id": "HOLE_P4",   "label": "P4漏打", "color": "#ef4444", "circle": [0.503, 0.752, 0.024], "pulse": true}
+    ],
+    "boxes": [
+      {"label": "电批 94%", "color": "#22c55e", "rect": [0.492, 0.458, 0.580, 0.775]}
+    ]
+  }
+}</pre>
+          </div>
+        </div>
+
+        <!-- Pane P5 -->
+        <div id="pane-p5" class="proto-pane">
+          <div class="code-card">
+            <div class="code-header">
+              <span>Modbus-TCP (TCP Port 502) 寄存器全局映射与 MBAP+PDU 十六进制报文帧</span>
+              <button class="copy-btn" onclick="copyCode('code-p5', this)">复制协议帧</button>
+            </div>
+            <pre id="code-p5"># 1. 3台 16DI/16DO 模块寄存器地址映射规则 (每模块管最多7个工位, 模块内偏移 i = 0..6)
+- IO模块 #1 (192.168.100.51): 负责 WS01 ~ WS07 (i = WS - 1)
+- IO模块 #2 (192.168.100.52): 负责 WS08 ~ WS14 (i = WS - 8)
+- IO模块 #3 (192.168.100.53): 负责 WS15 ~ WS20 (i = WS - 15)
+  * 绿灯控制线圈 (Coil DO)       : Addr = 2 * i       (正常态 = 1, 报警态 = 0)
+  * 红灯+蜂鸣器线圈 (Coil DO)    : Addr = 2 * i + 1   (正常态 = 0, 报警态 = 1)
+  * 物理消警按钮输入 (Discrete DI): Addr = i           (未按下 = 0, 按下闭合 ≥100ms = 1)
+
+# 2. 报文实例 A：触发 WS01 声光报警 (功能码 0x0F 原子写双线圈 Coil 0x0000=0, Coil 0x0001=1 -> 值 0x02)
+TX -&gt; 00 01  00 00  00 08  01  0F  00 00  00 02  01  02
+      [事务] [协议] [长度] [站] [功] [起始] [数量] [字节][DO0=0,DO1=1]
+RX &lt;- 00 01  00 00  00 06  01  0F  00 00  00 02
+
+# 3. 报文实例 B：50ms 周期轮询 IO#1 全部 7 个工位物理消警按钮 (功能码 0x02 读离散输入 DI 0x0000~0x0006)
+TX -&gt; 00 02  00 00  00 06  01  02  00 00  00 07
+RX &lt;- 00 02  00 00  00 04  01  02  01  01   (0x01 表示 bit0=1，即 WS01 物理消警按钮被按下)
+
+# 4. 报文实例 C：消警确认后恢复 WS01 绿灯常亮 (功能码 0x0F 写双线圈 Coil 0x0000=1, Coil 0x0001=0 -> 值 0x01)
+TX -&gt; 00 03  00 00  00 08  01  0F  00 00  00 02  01  01</pre>
+          </div>
+        </div>
+
+        <!-- Pane P6 -->
+        <div id="pane-p6" class="proto-pane">
+          <div class="code-card">
+            <div class="code-header">
+              <span>违规抓拍 + 前后15秒视频切片归档留痕数据结构 (PostgreSQL &amp; REST API)</span>
+              <button class="copy-btn" onclick="copyCode('code-p6', this)">复制 JSON</button>
+            </div>
+            <pre id="code-p6">{
+  "event_id": "ALM-20261210-WS05-0012",
+  "station_id": "WS05",
+  "product_code": "FIXED_ASSY_V1",
+  "violation_code": "STEP_SKIPPED",
+  "violation_step": 3,
+  "violation_desc": "未完成步骤3(下部P4螺孔锁附)即将工件移出定位治具区",
+  "alarm_triggered_at": "2026-12-10T17:30:12.420+08:00",
+  "button_ack_at": "2026-12-10T17:30:29.850+08:00",
+  "ack_latency_sec": 17.43,
+  "ack_method": "PHYSICAL_DI_BUTTON",
+  "status": "CLOSED",
+  "evidence_files": {
+    "osd_snapshot_jpg": "/evidence/20261210/WS05/ALM-20261210-WS05-0012.jpg",
+    "clip_30s_mp4": "/evidence/20261210/WS05/ALM-20261210-WS05-0012_pre15s_post15s.mp4",
+    "nvr_backup_index": "NVR_192.168.100.20_CH05_20261210_172957_173027"
+  }
+}</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    20工位 AI 视觉 SOP 合规检测与声光防呆系统 · 技术架构、物理部署与通信协议规范文档
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
